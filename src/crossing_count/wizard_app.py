@@ -755,9 +755,9 @@ def create_wizard_app(sites_dir: Path | None = None, runs_root: Path | None = No
             except rn.RetailNextError as exc:
                 raise HTTPException(400, f"{sub}: {exc}") from exc
             stores += [{"code": rn.store_code(n), "store_id": str(n.get("store_id") or "").strip(),
-                        "name": str(n.get("name") or ""), "subscription": sub} for n in nodes
-                       if n.get("location_type") == "store" and n.get("uuid")
-                       and not n.get("archive_date")]
+                        "name": str(n.get("name") or ""), "subscription": sub}
+                       for n in rn.pickable(nodes)  # with the shops inside centres
+                       if n.get("uuid") and not n.get("archive_date")]
         return {"stores": sorted(stores, key=lambda s: (
             not s["store_id"], s["code"] if s["store_id"] else s["code"].lower(),
             s["subscription"]))}

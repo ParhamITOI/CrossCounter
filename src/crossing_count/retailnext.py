@@ -654,13 +654,69 @@ def traffic_table(answer: Any) -> list[dict[str, Any]]:
     return sorted(rows.values(), key=lambda r: str(r["start"]))
 
 
+# Words that name a door, not who trades behind it: "Entrance_2", "Chatswood LHS",
+# "Passerby", "Goods Lift". An entrance named with one is a store's door, never a shop.
+_DOOR_WORDS = {"entrance", "entrances", "entry", "door", "doors", "lhs", "rhs", "left", "right",
+               "passerby", "passby", "internal", "external", "lift"}
+
+
+def _is_shop(store: dict[str, Any], entrance: dict[str, Any]) -> bool:
+    """Whether an entrance is a shop of its own: named for a tenant (LimRetail's "Shop 3
+    (Forty Winks)", Perdaman's "Kmart"), not for the store (RAG's "CN-107-PB1", Samsung's
+    "George Street" at George Street) and not as a door ("Entrance_2", "RHS")."""
+    name, sid = _squash(entrance.get("name")), _squash(store.get("store_id"))
+    words = set(re.findall(r"[a-z]+", name))  # "Entrance1" and "Marion_Entrance2" too
+    return bool(name) and not words & _DOOR_WORDS and name != _squash(store.get("name")) \
+        and not (sid and name.startswith(sid))
+
+
+def shops(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The shops inside stores that are really centres, each as a store of its own.
+
+    Some brands' RetailNext "store" is a whole centre or a lot of one (LimRetail's "Lot 201"
+    holds 17 shops, one camera each; Perdaman's "Northam Blvd" holds Kmart, SpecSavers...).
+    Each of those entrances is offered as its own store, so one shop's camera, footage and
+    numbers can be validated: named "Lot 201 Shop 3 (Forty Winks)", with no store id (its
+    name is its code), the centre's time zone, and the entrance's uuid, which RetailNext
+    counts and exports under like a store's.
+
+    A store is a centre when two or more of its entrances are named for tenants (_is_shop);
+    then every entrance in it with a camera that has video is offered, its doors too
+    ("North Entrance", "Lifts"), since each is a sensor of its own. A store whose entrances
+    are only its doors (Samsung's "Entrance1", "Entrance2") is not a centre. A centre stays
+    on the list too, with all its cameras.
+    """
+    live = [n for n in nodes if not n.get("archive_date")]
+    out: list[dict[str, Any]] = []
+    for store in live:
+        if store.get("location_type") != "store":
+            continue
+        inside = [n for n in _under(live, str(store["uuid"]))
+                  if n.get("location_type") == "entrance"
+                  and any(v.get("type") == "video" for v in _under(live, str(n["uuid"])))]
+        if sum(_is_shop(store, n) for n in inside) < 2:
+            continue
+        out += [{**ent, "location_type": "store", "store_id": "",
+                 "name": " ".join(f"{store.get('name') or ''} {ent.get('name') or ''}".split()),
+                 "time_zone": ent.get("time_zone") or store.get("time_zone"),
+                 "centre_uuid": store["uuid"]} for ent in inside]
+    return out
+
+
+def pickable(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Everything that can be picked as a store: RetailNext's stores, then the shops inside
+    the ones that are centres (shops)."""
+    return [n for n in nodes if n.get("location_type") == "store"] + shops(nodes)
+
+
 def find_store(nodes: list[dict[str, Any]], code: str) -> dict[str, Any]:
     """The store with this code: RetailNext's store id (e.g. CN-123) or its uuid, else its
     whole name, else part of its name. Some stores have no store id at all, so their name is
-    their code ("Margaret River" is not "Margaret River Central"). A store still open comes
-    before one RetailNext has archived, which the store list never shows."""
+    their code ("Margaret River" is not "Margaret River Central"). A shop inside a centre
+    (shops) is a store too. A store still open comes before one RetailNext has archived,
+    which the store list never shows."""
     c = _squash(code)
-    stores = [n for n in nodes if n.get("location_type") == "store"]
+    stores = pickable(nodes)
     by_id = [n for n in stores if c in (_squash(n.get("store_id")), _squash(n.get("uuid")))]
     whole = [n for n in stores if _squash(n.get("name")) == c]
     part = [n for n in stores if c in _squash(n.get("name"))]

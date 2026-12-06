@@ -325,6 +325,56 @@ def test_a_store_whose_entrances_are_not_named_like_its_cameras(server: list[Any
                          at("2026-09-12T11:00:00"), at("2026-09-12T11:15:00"))
 
 
+
+def _shop(uuid: str, parent: str, name: str, video: str, archived: bool = False) -> list[dict[str, Any]]:
+    ent = {"uuid": uuid, "location_type": "entrance", "parent_uuid": parent, "name": name}
+    return [{**ent, **({"archive_date": "2025-01-01"} if archived else {})},
+            {"uuid": f"v-{uuid}", "type": "video", "parent_uuid": uuid, "name": video}]
+
+
+LOT = [  # LimRetail: a RetailNext "store" that is a lot of a centre, one camera per shop
+    {"uuid": "c0", "location_type": "region", "name": "Crossroads Homemaker Centre"},
+    {"uuid": "c1", "location_type": "store", "store_id": "001", "name": "Lot 201",
+     "parent_uuid": "c0", "time_zone": "Australia/Sydney"},
+    *_shop("e3", "c1", "Shop 3 (Forty Winks)", "sensor26"),
+    *_shop("e8", "c1", "Shop 8 (Pillow Talk)", "sensor16"),
+    *_shop("eN", "c1", "North Entrance", "sensor40"),  # a door of the centre: a sensor too
+    *_shop("eX", "c1", "Shop 9 (Gone)", "sensor41", archived=True),
+    {"uuid": "eV", "location_type": "entrance", "parent_uuid": "c1", "name": "Shop 6 (No video)"},
+]
+
+
+def test_the_shops_inside_a_centre_are_stores_of_their_own(server: list[Any]) -> None:
+    """LimRetail's stores are lots of a centre; each shop has its own camera, and is picked,
+    counted and exported on its own. A store whose entrances are only doors is no centre."""
+    names = [s["name"] for s in rn.shops(LOT)]
+    assert names == ["Lot 201 Shop 3 (Forty Winks)", "Lot 201 Shop 8 (Pillow Talk)",
+                     "Lot 201 North Entrance"]  # not archived, and only with video
+    shop = rn.find_store(LOT, "Forty Winks")
+    assert (shop["uuid"], rn.store_code(shop), shop["time_zone"]) == (
+        "e3", "Lot 201 Shop 3 (Forty Winks)", "Australia/Sydney")
+    assert rn.find_store(LOT, "001")["uuid"] == "c1"  # the whole lot still, all its cameras
+    assert rn.find_store(LOT, "e8")["name"] == "Lot 201 Shop 8 (Pillow Talk)"  # asked again
+    summary = rn.store_summary("limretail", LOT, shop)
+    assert (summary["code"], summary["store_id"], summary["cameras"]) == (
+        "Lot 201 Shop 3 (Forty Winks)", "", ["sensor26"])
+    # RetailNext's numbers are the shop's own entrance
+    seen = server.pop(0)
+    group = {"type": "time", "start": "11:00", "finish": "11:15"}
+    server.append({"ok": True, "metrics": [
+        {"name": "traffic_in", "ok": True, "data": [{"value": 4, "validity": "complete", "group": group}]},
+        {"name": "traffic_out", "ok": True, "data": [{"value": 6, "validity": "complete", "group": group}]}]})
+    at = datetime.fromisoformat
+    got = rn.camera_counts(CONN, LOT, "Lot 201 Shop 3 (Forty Winks)", ["sensor26"],
+                           at("2026-09-12T11:00:00"), at("2026-09-12T11:15:00"))
+    assert got["total"][0]["in"] == 4 and json.loads(seen[0].data)["locations"] == ["e3"]
+    # doors and the store's own sensors are never shops
+    assert rn.shops(NODES) == [] and rn.shops(ARMADALE) == []
+    doors = [{"uuid": "s9", "location_type": "store", "store_id": "3520", "name": "Highpoint"},
+             *_shop("d1", "s9", "Entrance1", "Highpoint_1"), *_shop("d2", "s9", "Entrance_2", "Highpoint_2"),
+             *_shop("d3", "s9", "Chatswood LHS", "c_l")]
+    assert rn.shops(doors) == []
+
 def test_what_a_downloaded_video_is(credentials: dict[tuple[str, str], str],
                                     tmp_path: Path) -> None:
     video = tmp_path / "Export - 392 marked - 2026-09-13-124500 AEST to 2026-09-13-130000 AEST.mp4"
